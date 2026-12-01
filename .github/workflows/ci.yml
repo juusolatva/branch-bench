@@ -253,7 +253,7 @@ jobs:
 
       - name: Install Build Wrapper
         id: build-wrapper
-        uses: SonarSource/sonarqube-scan-action/install-build-wrapper@d209202bc7d53ff1cc128f7f907dac145c9d6ae9 # v8.3.0
+        uses: SonarSource/sonarqube-scan-action/install-build-wrapper@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
 
       # Lets the perf code paths run if this VM exposes a PMU; harmless if not.
       - name: Allow perf counters
@@ -321,7 +321,7 @@ jobs:
       # job if it fails (sonar-project.properties).
       - name: SonarQube Cloud scan
         if: env.HAS_SONAR_TOKEN == 'true'
-        uses: SonarSource/sonarqube-scan-action@d209202bc7d53ff1cc128f7f907dac145c9d6ae9 # v8.3.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
