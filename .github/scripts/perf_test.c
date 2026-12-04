@@ -71,6 +71,69 @@ static void sample(u64 enabled, u64 running, u64 value)
     for (int c = 0; c < CTR_COUNT; c++) s[3 + c] = value;
 }
 
+/* Runs fn with stdout pointed at a temporary file, which is returned. */
+static FILE *capture_stdout(void (*fn)(void))
+{
+    FILE *out = tmpfile();
+    assert(out);
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    int redirected = saved >= 0 && dup2(fileno(out), STDOUT_FILENO) >= 0;
+    assert(redirected);
+    fn();
+    fflush(stdout);
+    int restored = dup2(saved, STDOUT_FILENO) >= 0;
+    close(saved);
+    assert(restored);
+    return out;
+}
+
+/* print_miss_cost() and emit_ratio() take their arguments from here, so that
+ * capture_stdout() can run them. */
+static FILE *summary_report;
+static Result summary_pred, summary_unpred;
+static double ratio_num_ms, ratio_denom_ms;
+
+static void print_summary_cost(void)
+{
+    print_miss_cost(summary_report, &summary_pred, &summary_unpred);
+}
+
+static void print_summary_ratio(void)
+{
+    static const RatioText text = {"", "ratio", ""};
+    emit_ratio(summary_report, &text, ratio_num_ms, ratio_denom_ms);
+}
+
+/* Bytes the summary printed to stdout. */
+static long summary_console_bytes(void (*fn)(void))
+{
+    FILE *out = capture_stdout(fn);
+    long bytes = ftell(out);
+    int closed = fclose(out);
+    assert(closed == 0);
+    return bytes;
+}
+
+/* Runs print_miss_cost() with stdout captured; returns the bytes printed. */
+static long miss_cost_console_bytes(FILE *report, const Result *pred,
+                                    const Result *unpred)
+{
+    summary_report = report;
+    summary_pred = *pred;
+    summary_unpred = *unpred;
+    return summary_console_bytes(print_summary_cost);
+}
+
+/* Runs emit_ratio() with stdout captured; returns the bytes printed. */
+static long ratio_console_bytes(FILE *report, double num_ms, double denom_ms)
+{
+    summary_report = report;
+    ratio_num_ms = num_ms;
+    ratio_denom_ms = denom_ms;
+    return summary_console_bytes(print_summary_ratio);
+}
+
 static void invalid_reporting(Result good)
 {
     Result bad = {0};
@@ -80,7 +143,7 @@ static void invalid_reporting(Result good)
     good.counts[CTR_MISSES] = 5000;
     FILE *f = tmpfile();
     assert(f);
-    print_miss_cost(f, &bad, &good);
+    assert(miss_cost_console_bytes(f, &bad, &good) == 0);
     assert(ftell(f) == 0);
     const Work work = {100, "elem"};
     Result no_branches = good; /* Miss % needs a nonzero branch count. */
@@ -116,29 +179,30 @@ static void skipped_summaries(Result good)
     bad.counts_valid = 0;
     FILE *f = tmpfile();
     assert(f);
-    print_miss_cost(f, &base, &bad);
+    assert(miss_cost_console_bytes(f, &base, &bad) == 0);
     const int needed[] = {CTR_CYCLES, CTR_MISSES};
     for (int i = 0; i < 2; i++) {
         perf_open_mask &= ~(1u << needed[i]);
-        print_miss_cost(f, &base, &good);
+        assert(miss_cost_console_bytes(f, &base, &good) == 0);
         perf_open_mask |= 1u << needed[i];
     }
-    const RatioText text = {"", "ratio", ""};
-    emit_ratio(f, &text, 1.0, 0.0);
-    emit_ratio(f, &text, 0.0, 1.0);
+    assert(ratio_console_bytes(f, 1.0, 0.0) == 0);
+    assert(ratio_console_bytes(f, 0.0, 1.0) == 0);
     assert(ftell(f) == 0);
     /* Misses near UINT64_MAX: base + 1000 would wrap and let a difference of
      * 10 through. */
     Result near_max = base, above = good;
     near_max.counts[CTR_MISSES] = UINT64_MAX - 10;
     above.counts[CTR_MISSES] = UINT64_MAX;
-    print_miss_cost(f, &near_max, &above);
+    assert(miss_cost_console_bytes(f, &near_max, &above) == 0);
     /* More misses but fewer cycles: no positive cost to report. */
     Result fewer_cycles = good;
     fewer_cycles.counts[CTR_CYCLES] = base.counts[CTR_CYCLES] - 1;
-    print_miss_cost(f, &base, &fewer_cycles);
+    assert(miss_cost_console_bytes(f, &base, &fewer_cycles) == 0);
     assert(ftell(f) == 0);
-    print_miss_cost(f, &base, &good); /* the same results with all counters */
+    /* The same results with all counters, and a ratio of nonzero times. */
+    assert(miss_cost_console_bytes(f, &base, &good) > 0);
+    assert(ratio_console_bytes(f, 2.0, 1.0) > 0);
     assert(ftell(f) > 0);
     int closed = fclose(f);
     assert(closed == 0);
@@ -231,23 +295,6 @@ static void scaled_note(void)
     fclose(report);
     report_scaled_note(NULL);
     puts("ok   report notes scaled counts");
-}
-
-/* Runs fn with stdout pointed at a temporary file, which is returned. */
-static FILE *capture_stdout(void (*fn)(void))
-{
-    FILE *out = tmpfile();
-    assert(out);
-    fflush(stdout);
-    int saved = dup(STDOUT_FILENO);
-    int redirected = saved >= 0 && dup2(fileno(out), STDOUT_FILENO) >= 0;
-    assert(redirected);
-    fn();
-    fflush(stdout);
-    int restored = dup2(saved, STDOUT_FILENO) >= 0;
-    close(saved);
-    assert(restored);
-    return out;
 }
 
 static void print_aligned_rows(void)
