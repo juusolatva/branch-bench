@@ -292,6 +292,31 @@ static u64 perf_scaled_count(u64 count, u64 enabled, u64 running)
     return v >= 18446744073709551616.0 ? UINT64_MAX : (u64)v;   /* 2^64 */
 }
 
+/* Reads the group into buf (nr, time_enabled, time_running, then one value
+ * per member) and the trial's enabled and running times since perf_start().
+ * Returns 0, with no times stored, when the read fails, a cumulative time
+ * went backwards, or the group never ran or ran longer than it was enabled. */
+static int perf_read_window(u64 *buf, u64 *enabled, u64 *running)
+{
+    if (!perf_read_group(buf)) return 0;
+    if (buf[1] < perf_enabled_start || buf[2] < perf_running_start) return 0;
+    u64 e = buf[1] - perf_enabled_start;
+    u64 r = buf[2] - perf_running_start;
+    if (!r || r > e) return 0;
+    *enabled = e;
+    *running = r;
+    return 1;
+}
+
+/* Counts one time-shared trial; the first one also gets a note on stderr. */
+static void perf_note_shared(void)
+{
+    if (perf_scaled_trials == 0)
+        fprintf(stderr, "Note: perf counters were shared with other users; "
+                        "counts are scaled estimates.\n");
+    perf_scaled_trials++;
+}
+
 static void perf_stop(Result *r)
 {
     r->counts_valid = 0;
@@ -302,21 +327,13 @@ static void perf_stop(Result *r)
     perf_started = 0;
     if (!started || !stopped) return;
 
-    /* nr, time_enabled, time_running, then one value per member */
     u64 buf[3 + CTR_COUNT];
-    if (!perf_read_group(buf) || buf[1] < perf_enabled_start ||
-        buf[2] < perf_running_start)
-        return;
-    u64 enabled = buf[1] - perf_enabled_start;
-    u64 running = buf[2] - perf_running_start;
-    if (!running || running > enabled) return;
+    u64 enabled = 0;
+    u64 running = 0;
+    if (!perf_read_window(buf, &enabled, &running)) return;
 
-    if (running < enabled) {       /* counters were time-shared this trial */
-        if (perf_scaled_trials == 0)
-            fprintf(stderr, "Note: perf counters were shared with other users; "
-                            "counts are scaled estimates.\n");
-        perf_scaled_trials++;
-    }
+    if (running < enabled)         /* counters were time-shared this trial */
+        perf_note_shared();
     for (int c = 0; c < CTR_COUNT; c++)
         if (perf_has(c))
             r->counts[c] = perf_scaled_count(buf[3 + perf_slot[c]], enabled, running);
@@ -440,6 +457,37 @@ static inline u64 rng64(void)
  * terminal transcript.
  * ───────────────────────────────────────────────────────────────────────── */
 #ifdef __linux__
+/* The first character of p that is not a space or a tab. */
+static const char *skip_blanks(const char *p)
+{
+    while (*p == ' ' || *p == '\t') p++;
+    return p;
+}
+
+static int is_eol(char c)
+{
+    return c == '\n' || c == '\r';
+}
+
+/* Length of s without its trailing line-end characters. */
+static size_t length_without_eol(const char *s)
+{
+    size_t len = strlen(s);
+    while (len && is_eol(s[len - 1])) len--;
+    return len;
+}
+
+/* Copies len bytes of src to dst and terminates it, with control characters
+ * turned into spaces. */
+static void copy_printable(char *dst, const char *src, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        dst[i] = (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
+    }
+    dst[len] = '\0';
+}
+
 /* If `line` is the /proc/cpuinfo entry `key` ("key<spaces/tabs>: value")
  * with a non-empty value, copy the value (minus its trailing newline) into
  * buf and return 1; otherwise leave buf untouched and return 0.  Control
@@ -450,21 +498,13 @@ static int cpuinfo_value(const char *line, const char *key, char *buf,
 {
     size_t keylen = strlen(key);
     if (strncmp(line, key, keylen) != 0) return 0;
-    const char *value = line + keylen;
-    while (*value == ' ' || *value == '\t') value++;
+    const char *value = skip_blanks(line + keylen);
     if (*value != ':') return 0;
-    value++;
-    while (*value == ' ' || *value == '\t') value++;
-    size_t len = strlen(value);
-    while (len && (value[len-1] == '\n' || value[len-1] == '\r'))
-        len--;
+    value = skip_blanks(value + 1);
+    size_t len = length_without_eol(value);
     if (!len || !bufsz) return 0;
     if (len > bufsz - 1) len = bufsz - 1;
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)value[i];
-        buf[i] = (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
-    }
-    buf[len] = '\0';
+    copy_printable(buf, value, len);
     return 1;
 }
 
