@@ -139,16 +139,18 @@ shows while the kernels run. Labels may contain extra spaces for console
 alignment; `report_table()` collapses them in the Markdown output.
 
 To add a test, bump `NUM_TESTS`, add `if (test_selected(N)) run_testN(report);` to
-`main()`, and update the test scripts as
+`run_selected_tests()`, and update the test scripts as
 [TESTING.md](TESTING.md#keeping-the-tests-in-sync) describes.
 
 ### 8. Output, CLI and SonarQube rules
 
 - A run with no options keeps its console and report format. An option such as
   `-n` or `-t` may add output only when it is used.
-- `apply_option()` parses one option at a time. Numeric values go through
-  `option_number()`/`parse_count()`, which handle the range check and the
-  `K`/`M` suffixes.
+- `apply_option()` parses one option at a time, reading the command line through
+  an `ArgCursor`. Each numeric option has a row in `number_options[]`: its short
+  and long names, a `CountSpec` (its name in messages and its range) and a setter
+  that stores the value. `apply_number_option()` reads the value, and
+  `parse_count()` handles the range check and the `K`/`M` suffixes.
 - Keep functions small: SonarQube flags cognitive complexity above 25.
 - Format `u64` with `PRIu64` and `size_t` with `%zu`.
 - Write the integer literal suffixes `L`/`UL`/`ULL` in uppercase (S818).

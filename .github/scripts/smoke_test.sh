@@ -70,6 +70,9 @@ grep -q '^| Array size | Repetitions | Perf counters | Compiler |$' "$dir/report
 # Invalid input: exit code 1 with a message
 expect 1 --size 0
 expect 1 --size 5X
+expect 1 --size 1KK
+expect 1 --size K
+expect 1 --size ''
 expect 1 --size -1
 expect 1 --size 2048M
 expect 1 --reps 0

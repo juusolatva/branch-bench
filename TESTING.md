@@ -157,7 +157,8 @@ once for each function name. The gcovr steps also check an update to the pinned 
 
 ## Keeping the tests in sync
 
-- **New option:** add its valid and invalid forms to `smoke_test.sh`.
+- **New option:** add its valid and invalid forms to `smoke_test.sh`. A numeric
+  option also needs a row in `number_options[]` and a setter.
 - **New test:** add its number to `smoke_test.sh`'s `for t in 1 2 3 4` report
   loop, and change the out-of-range case `expect 1 -t 5` to the next number. Check
   that the selected-tests case (`report2.md`, with its two loops over unselected
