@@ -83,14 +83,19 @@ static void invalid_reporting(Result good)
     print_miss_cost(f, &bad, &good);
     assert(ftell(f) == 0);
     const Work work = {100, "elem"};
-    const ReportRow rows[] = {{"invalid", bad}, {"valid", good}};
-    report_table(f, "test", NULL, rows, 2, &work);
+    Result no_branches = good; /* Miss % needs a nonzero branch count. */
+    no_branches.counts[CTR_BRANCHES] = 0;
+    const ReportRow rows[] = {{"invalid", bad}, {"valid", good},
+                              {"no branches", no_branches}};
+    const ReportSection section = {"test", NULL, rows, 3, &work};
+    report_table(f, &section);
     rewind(f);
     char output[2048] = {0};
     size_t got = fread(output, 1, sizeof(output) - 1, f);
     assert(got > 0);
     assert(strstr(output, "| invalid | 1.0 | – | – | – | – | – |"));
     assert(strstr(output, "| valid |"));
+    assert(strstr(output, "| 50000 | 0 | 5000 | – | 50.000 |"));
     int closed = fclose(f);
     assert(closed == 0);
     account_clock(&bad);
@@ -118,8 +123,9 @@ static void skipped_summaries(Result good)
         print_miss_cost(f, &base, &good);
         perf_open_mask |= 1u << needed[i];
     }
-    emit_ratio(f, "", "ratio", 1.0, 0.0, "");
-    emit_ratio(f, "", "ratio", 0.0, 1.0, "");
+    const RatioText text = {"", "ratio", ""};
+    emit_ratio(f, &text, 1.0, 0.0);
+    emit_ratio(f, &text, 0.0, 1.0);
     assert(ftell(f) == 0);
     /* Misses near UINT64_MAX: base + 1000 would wrap and let a difference of
      * 10 through. */
@@ -127,6 +133,10 @@ static void skipped_summaries(Result good)
     near_max.counts[CTR_MISSES] = UINT64_MAX - 10;
     above.counts[CTR_MISSES] = UINT64_MAX;
     print_miss_cost(f, &near_max, &above);
+    /* More misses but fewer cycles: no positive cost to report. */
+    Result fewer_cycles = good;
+    fewer_cycles.counts[CTR_CYCLES] = base.counts[CTR_CYCLES] - 1;
+    print_miss_cost(f, &base, &fewer_cycles);
     assert(ftell(f) == 0);
     print_miss_cost(f, &base, &good); /* the same results with all counters */
     assert(ftell(f) > 0);
