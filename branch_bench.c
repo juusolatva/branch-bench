@@ -1134,41 +1134,67 @@ static int is_opt(const char *arg, const char *short_name, const char *long_name
     return (short_name && strcmp(arg, short_name) == 0) || strcmp(arg, long_name) == 0;
 }
 
-/* Returns the value following option `arg`, or NULL (after printing an
- * error) if the command line ends first. */
-static const char *option_value(int argc, char **argv, int *i,
-                                const char *arg, const char *what)
+/* The command line, and the index of the next argument to read. */
+typedef struct {
+    int    argc;
+    char **argv;
+    int    i;
+} ArgCursor;
+
+/* Returns the value following the option just read (argv[i - 1]), or NULL
+ * (after printing an error) if the command line ends first. */
+static const char *option_value(ArgCursor *c, const char *what)
 {
-    if (*i >= argc) {
-        fprintf(stderr, "Missing %s after %s (try --help)\n", what, arg);
+    if (c->i >= c->argc) {
+        fprintf(stderr, "Missing %s after %s (try --help)\n", what, c->argv[c->i - 1]);
         return NULL;
     }
-    return argv[(*i)++];
+    return c->argv[c->i++];
 }
 
-/* Parses a whole number in [lo, hi] with an optional K or M suffix
- * (×1024, ×1024²).  Prints an error and returns 0 if invalid. */
-static int parse_count(const char *s, const char *what,
-                       unsigned long lo, unsigned long hi, unsigned long *out)
+/* A numeric option's name in error messages and its allowed range. */
+typedef struct {
+    const char   *what;
+    unsigned long lo;
+    unsigned long hi;
+} CountSpec;
+
+/* ×1024 for a K suffix, ×1024² for M, and 1 for any other character. */
+static unsigned long suffix_multiplier(char ch)
 {
-    const char *rest = s;               /* first character after the number */
+    if (ch == 'K' || ch == 'k') return 1UL << 10;
+    if (ch == 'M' || ch == 'm') return 1UL << 20;
+    return 1;
+}
+
+/* Splits s into a whole number *v and the multiplier *mult of its optional
+ * K or M suffix.  Returns 0 unless s is digits and at most that suffix. */
+static int scan_count(const char *s, unsigned long *v, unsigned long *mult)
+{
+    if (*s < '0' || *s > '9') return 0;   /* strtoul would accept "-1" */
+    char *end;
+    *v = strtoul(s, &end, 10);
+    *mult = suffix_multiplier(*end);
+    if (*mult > 1) end++;
+    return *end == '\0';
+}
+
+/* Whether v × mult is in [lo, hi], tested without overflowing. */
+static int count_in_range(unsigned long v, unsigned long mult,
+                          unsigned long lo, unsigned long hi)
+{
+    return v <= hi / mult && v * mult >= lo;
+}
+
+/* Parses a whole number in spec's range with an optional K or M suffix
+ * (×1024, ×1024²).  Prints an error and returns 0 if invalid. */
+static int parse_count(const char *s, const CountSpec *spec, unsigned long *out)
+{
     unsigned long v = 0;
     unsigned long mult = 1;
-    const int has_digits = (*s >= '0' && *s <= '9');  /* strtoul would accept "-1" */
-    if (has_digits) {
-        char *end;
-        v = strtoul(s, &end, 10);
-        rest = end;
-    }
-    if (*rest == 'K' || *rest == 'k') {
-        mult = 1UL << 10;
-        rest++;
-    } else if (*rest == 'M' || *rest == 'm') {
-        mult = 1UL << 20;
-        rest++;
-    }
-    if (!has_digits || *rest != '\0' || v > hi / mult || v * mult < lo) {
-        fprintf(stderr, "Invalid %s: %s (must be %lu–%lu)\n", what, s, lo, hi);
+    if (!scan_count(s, &v, &mult) || !count_in_range(v, mult, spec->lo, spec->hi)) {
+        fprintf(stderr, "Invalid %s: %s (must be %lu–%lu)\n",
+                spec->what, s, spec->lo, spec->hi);
         return 0;
     }
     *out = v * mult;
@@ -1194,48 +1220,59 @@ static void print_usage(const char *prog)
            prog, MAX_TRIALS, NUM_TESTS, DEFAULT_SIZE, MAX_SIZE, DEFAULT_REPS, MAX_REPS);
 }
 
-/* option_value() followed by parse_count(), for options taking a number. */
-static int option_number(int argc, char **argv, int *i, const char *what,
-                         unsigned long lo, unsigned long hi, unsigned long *out)
+/* Setters for the numeric options, which hide the types of the settings and
+ * let -t add a test to the selection instead of replacing it. */
+static void set_trials(unsigned long v) { trials = (int)v; }
+static void set_test(unsigned long v)   { tests_selected |= 1u << (v - 1); }
+static void set_size(unsigned long v)   { size = (size_t)v; }
+static void set_reps(unsigned long v)   { reps = (unsigned)v; }
+
+/* An option that takes a number: its names (short_name may be NULL), the
+ * number's range, and the setter that stores it. */
+typedef struct {
+    const char *short_name;
+    const char *long_name;
+    CountSpec   spec;
+    void      (*set)(unsigned long v);
+} NumberOption;
+
+static const NumberOption number_options[] = {
+    { "-n", "--trials", { "trial count",      1, MAX_TRIALS }, set_trials },
+    { "-t", "--test",   { "test number",      1, NUM_TESTS  }, set_test   },
+    { NULL, "--size",   { "size",             1, MAX_SIZE   }, set_size   },
+    { NULL, "--reps",   { "repetition count", 1, MAX_REPS   }, set_reps   },
+};
+#define NUM_NUMBER_OPTIONS (sizeof number_options / sizeof number_options[0])
+
+/* Reads the value of numeric option opt, checks it and stores it.  Prints an
+ * error and returns 0 if it is missing or invalid. */
+static int apply_number_option(ArgCursor *c, const NumberOption *opt)
 {
-    const char *val = option_value(argc, argv, i, argv[*i - 1], what);
-    return val && parse_count(val, what, lo, hi, out);
+    unsigned long v = 0;
+    const char *val = option_value(c, opt->spec.what);
+    if (!val || !parse_count(val, &opt->spec, &v)) return 0;
+    opt->set(v);
+    return 1;
 }
 
-/* Applies the option at argv[*i], advancing *i past it and its value.
+/* Applies the option at argv[c->i], advancing c->i past it and its value.
  * Returns -1 to go on, or the exit code to stop with (0 after --help,
  * 1 on an invalid option). */
-static int apply_option(int argc, char **argv, int *i, const char **out_path)
+static int apply_option(ArgCursor *c, const char **out_path)
 {
-    const char *arg = argv[(*i)++];
-    unsigned long v;
+    const char *arg = c->argv[c->i++];
     if (is_opt(arg, "-h", "--help")) {
-        print_usage(argv[0]);
+        print_usage(c->argv[0]);
         return 0;
     }
     if (is_opt(arg, "-o", "--output")) {
-        *out_path = option_value(argc, argv, i, arg, "file name");
+        *out_path = option_value(c, "file name");
         return *out_path ? -1 : 1;
     }
-    if (is_opt(arg, "-n", "--trials")) {
-        if (!option_number(argc, argv, i, "trial count", 1, MAX_TRIALS, &v)) return 1;
-        trials = (int)v;
-        return -1;
-    }
-    if (is_opt(arg, "-t", "--test")) {
-        if (!option_number(argc, argv, i, "test number", 1, NUM_TESTS, &v)) return 1;
-        tests_selected |= 1u << (v - 1);
-        return -1;
-    }
-    if (is_opt(arg, NULL, "--size")) {
-        if (!option_number(argc, argv, i, "size", 1, MAX_SIZE, &v)) return 1;
-        size = (size_t)v;
-        return -1;
-    }
-    if (is_opt(arg, NULL, "--reps")) {
-        if (!option_number(argc, argv, i, "repetition count", 1, MAX_REPS, &v)) return 1;
-        reps = (unsigned)v;
-        return -1;
+    for (size_t k = 0; k < NUM_NUMBER_OPTIONS; k++) {
+        const NumberOption *opt = &number_options[k];
+        if (is_opt(arg, opt->short_name, opt->long_name))
+            return apply_number_option(c, opt) ? -1 : 1;
     }
     fprintf(stderr, "Unknown argument: %s (try --help)\n", arg);
     return 1;
@@ -1245,9 +1282,9 @@ static int apply_option(int argc, char **argv, int *i, const char **out_path)
  * exit code to stop with. */
 static int parse_args(int argc, char **argv, const char **out_path)
 {
-    int i = 1;
-    while (i < argc) {
-        int rc = apply_option(argc, argv, &i, out_path);
+    ArgCursor c = { argc, argv, 1 };
+    while (c.i < argc) {
+        int rc = apply_option(&c, out_path);
         if (rc >= 0) return rc;
     }
     return -1;
@@ -1368,6 +1405,43 @@ static void print_clock_summary(FILE *report)
         fprintf(report, "**Average clock during measurements:** %.2f GHz\n\n", avg_ghz);
 }
 
+/* Opens the -o report file at path into *report, which stays NULL when there
+ * is no path.  Prints an error and returns 0 if the file cannot be opened. */
+static int open_report(const char *path, FILE **report)
+{
+    *report = NULL;
+    if (!path) return 1;
+    /* open() rather than fopen() (0666), so a new report is owner-only. */
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) { perror(path); return 0; }
+    *report = fdopen(fd, "w");
+    if (!*report) { perror("fdopen"); close(fd); return 0; }
+    return 1;
+}
+
+/* Closes the report, if there is one, and says whether it was written.
+ * Returns 1 if writing it failed. */
+static int close_report(FILE *report, const char *path)
+{
+    if (!report) return 0;
+    /* A previous buffered write may have failed even if close succeeds. */
+    int failed = ferror(report) != 0;
+    if (fclose(report) != 0) failed = 1;
+    if (failed)
+        fprintf(stderr, "Error writing report to %s\n", path);
+    else
+        printf("\nFormatted report written to %s\n", path);
+    return failed;
+}
+
+static void run_selected_tests(FILE *report)
+{
+    if (test_selected(1)) run_test1(report);
+    if (test_selected(2)) run_test2(report);
+    if (test_selected(3)) run_test3(report);
+    if (test_selected(4)) run_test4(report);
+}
+
 int main(int argc, char **argv)
 {
     const char *out_path = NULL;
@@ -1375,13 +1449,7 @@ int main(int argc, char **argv)
     if (rc >= 0) return rc;
 
     FILE *report = NULL;
-    if (out_path) {
-        /* open() rather than fopen() (0666), so a new report is owner-only. */
-        int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd < 0) { perror(out_path); return 1; }
-        report = fdopen(fd, "w");
-        if (!report) { perror("fdopen"); close(fd); return 1; }
-    }
+    if (!open_report(out_path, &report)) return 1;
 
     perf_init();
 
@@ -1391,28 +1459,16 @@ int main(int argc, char **argv)
     if (report)
         write_report_header(report, tests_list);
 
-    if (test_selected(1)) run_test1(report);
-    if (test_selected(2)) run_test2(report);
-    if (test_selected(3)) run_test3(report);
-    if (test_selected(4)) run_test4(report);
+    run_selected_tests(report);
 
     report_scaled_note(report);
     print_clock_summary(report);
 
     printf("See README.md for how to interpret these results.\n");
 
-    int report_failed = 0;
-    if (report) {
-        /* A previous buffered write may have failed even if close succeeds. */
-        report_failed = ferror(report) != 0;
-        if (fclose(report) != 0) report_failed = 1;
-        if (report_failed)
-            fprintf(stderr, "Error writing report to %s\n", out_path);
-        else
-            printf("\nFormatted report written to %s\n", out_path);
-    }
+    int report_failed = close_report(report, out_path);
 
     perf_close();
 
-    return sanity_failed || report_failed ? 1 : 0;
+    return sanity_failed || report_failed;
 }

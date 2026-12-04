@@ -36,6 +36,17 @@ expect() {
     fi
 }
 
+# reject <message> <args...>: exit code 1 with the parser's diagnostic, so a
+# value it wrongly accepted can't pass by failing later for another reason.
+reject() {
+    msg=$1; shift
+    expect 1 "$@"
+    if ! grep -qF -- "$msg" "$dir/stderr"; then
+        echo "FAIL $*: stderr lacks '$msg'"
+        fail=1
+    fi
+}
+
 # Normal runs
 expect 0 --help
 expect 0 -h
@@ -67,19 +78,22 @@ grep -qx '_Only test(s) 2, 4 were run._' "$dir/report2.md" ||
 grep -q '^| Array size | Repetitions | Perf counters | Compiler |$' "$dir/report.md" ||
     { echo "FAIL report.md lacks a Compiler column"; fail=1; }
 
-# Invalid input: exit code 1 with a message
-expect 1 --size 0
-expect 1 --size 5X
-expect 1 --size -1
-expect 1 --size 2048M
-expect 1 --reps 0
-expect 1 --reps
-expect 1 --reps 1M
-expect 1 -n 100
-expect 1 -t 5
-expect 1 -o
-expect 1 -o "$dir/no/such/dir/report.md"
-expect 1 --bogus
+# Invalid input: exit code 1 with the parser's message
+reject 'Invalid size: 0 (' --size 0
+reject 'Invalid size: 5X (' --size 5X
+reject 'Invalid size: 1KK (' --size 1KK
+reject 'Invalid size: K (' --size K
+reject 'Invalid size:  (' --size ''
+reject 'Invalid size: -1 (' --size -1
+reject 'Invalid size: 2048M (' --size 2048M
+reject 'Invalid repetition count: 0 (' --reps 0
+reject 'Missing repetition count after --reps' --reps
+reject 'Invalid repetition count: 1M (' --reps 1M
+reject 'Invalid trial count: 100 (' -n 100
+reject 'Invalid test number: 5 (' -t 5
+reject 'Missing file name after -o' -o
+reject "$dir/no/such/dir/report.md: " -o "$dir/no/such/dir/report.md"
+reject 'Unknown argument: --bogus' --bogus
 
 # /dev/full accepts open() but fails writes, including buffered close().
 if [ -c /dev/full ]; then
