@@ -235,10 +235,12 @@ No `sonar.projectVersion` is set, so "new code" means everything since the first
   - quality gate: `https://sonarcloud.io/api/qualitygates/project_status?projectKey=juusolatva_branch_bench`
   - per-line coverage: `https://sonarcloud.io/api/sources/lines?key=juusolatva_branch_bench:branch_bench.c&from=1&to=5000` (`lineHits`, `isNew`)
 - **Known false positives:** `csecurity:S5145` (logging injection) on the
-  `printf`/`fprintf` calls in `report_table()` and `print_row()`. Those calls print
-  only numbers and string literals. Code workarounds have not helped, so mark the
-  issues False Positive, on the pull request and on `main`. An issue can come back
-  as new when its line is edited. If they keep reappearing, ignore the rule for
+  `printf`/`fprintf` calls in the report and console row printers:
+  `report_header()`, `report_row()`, `report_counter_cells()`, `print_row()`,
+  `print_counter()` and `print_miss_detail()`. Those calls print only numbers and
+  string literals. Code workarounds have not helped, so mark the issues False
+  Positive, on the pull request and on `main`. An issue can come back as new when
+  its line is edited. If they keep reappearing, ignore the rule for
   `branch_bench.c` through `sonar.issue.ignore.multicriteria` in
   `sonar-project.properties`, with a comment saying why. The taint analysis runs
   only in SonarQube Cloud, so each attempt costs a CI run.

@@ -128,11 +128,15 @@ Each test function gets `FILE *report` (`NULL` without `-o`). After all of its
 
 - describe the work per trial as `const Work work = { count, "elem" }` (or `"call"`);
 - build a `ReportRow` array (`{ label, result }`);
-- for a two-row test, call `emit_pair_summary(report, title, desc, rows, &work)`,
-  which prints the rows, the table, the slowdown and the cost per miss;
-- for more rows (like Test 4), call `emit_rows(...)`, then `emit_ratio(...)` for
-  each ratio and `print_miss_cost(report, &predictable, &unpredictable)`, then
-  `printf("\n")`.
+- put the title, the description, the rows and `&work` in a `ReportSection`,
+  with `(int)ARRAY_LEN(rows)` as the row count;
+- for a two-row test (predictable row first), call
+  `emit_pair_summary(report, &section)`, which prints the rows, the table, the
+  slowdown and the cost per miss;
+- for more rows (like Test 4), call `emit_rows(report, &section)`, then
+  `emit_ratio(report, &text, num_ms, denom_ms)` for each ratio, where `text` is a
+  `static const RatioText` (console prefix, Markdown label, suffix). Then call
+  `print_miss_cost(report, &predictable, &unpredictable)` and `printf("\n")`.
 
 Keep the console heading in `run_testN` before the measurements, so progress
 shows while the kernels run. Labels may contain extra spaces for console

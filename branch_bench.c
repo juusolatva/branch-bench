@@ -173,6 +173,8 @@ static const CounterDesc counter_descs[CTR_COUNT] = { FOR_EACH_COUNTER(CTR_DESC)
 
 /* Fails to compile when array a doesn't have exactly n entries (C99 has no
  * _Static_assert). */
+#define ARRAY_LEN(a) (sizeof (a) / sizeof (a)[0])
+
 #define CHECK_LEN(name, a, n) \
     typedef char name[sizeof (a) / sizeof (a)[0] == (n) ? 1 : -1]
 
@@ -599,9 +601,38 @@ typedef struct {
     const char *unit;      /* "elem" or "call" */
 } Work;
 
+/* One test's results: its heading, its rows and the work behind each row. */
+typedef struct {
+    const char      *title;
+    const char      *desc;    /* NULL for none */
+    const ReportRow *rows;
+    int              n;
+    const Work      *work;
+} ReportSection;
+
+/* The texts of a ratio line: the console line starts with console_prefix,
+ * the Markdown line with md_label, and both end with suffix. */
+typedef struct {
+    const char *console_prefix;
+    const char *md_label;
+    const char *suffix;
+} RatioText;
+
 static double misses_per_item(const Result *r, const Work *w)
 {
     return w->count ? (double)r->counts[CTR_MISSES] / (double)w->count : 0;
+}
+
+/* Miss % column: needs both counters and a nonzero branch count. */
+static int miss_rate_percent(const Result *r, double *pct)
+{
+    if (!result_has(r, CTR_BRANCHES) || !result_has(r, CTR_MISSES))
+        return 0;
+    const u64 branches = r->counts[CTR_BRANCHES];
+    if (!branches)
+        return 0;
+    *pct = 100.0 * (double)r->counts[CTR_MISSES] / (double)branches;
+    return 1;
 }
 
 /* Writes `s` to `f` with runs of two or more spaces collapsed to one space,
@@ -614,49 +645,63 @@ static void fputs_collapsed(FILE *f, const char *s)
     }
 }
 
-/* Emits one Markdown table (variant × time/counters/miss rates) for a
- * test, given its already-computed Result rows. */
-static void report_table(FILE *f, const char *title, const char *desc,
-                         const ReportRow *rows, int n, const Work *w)
+/* The section heading, description and table header. */
+static void report_header(FILE *f, const ReportSection *s)
 {
-    if (!f) return;
-    fprintf(f, "### %s\n\n", title);
-    if (desc) fprintf(f, "%s\n\n", desc);
+    fprintf(f, "### %s\n\n", s->title);
+    if (s->desc) fprintf(f, "%s\n\n", s->desc);
     fprintf(f, "| Variant | Time (ms) |");
     if (trials > 1) fprintf(f, " Range (ms) |");
     for (int k = 0; k < CTR_COUNT; k++)
         fprintf(f, " %s |", counter_descs[counter_display_order[k]].md_header);
-    fprintf(f, " Miss %% | Misses/%s |\n", w->unit);
+    fprintf(f, " Miss %% | Misses/%s |\n", s->work->unit);
     fprintf(f, "|---|---:|");
     if (trials > 1) fprintf(f, "---:|");
     for (int k = 0; k < CTR_COUNT; k++)
         fprintf(f, "---:|");
     fprintf(f, "---:|---:|\n");
-    for (int i = 0; i < n; i++) {
-        const Result *r = &rows[i].r;
-        const u64 branches = r->counts[CTR_BRANCHES];
-        const u64 misses   = r->counts[CTR_MISSES];
-        fprintf(f, "| ");
-        fputs_collapsed(f, rows[i].label);
-        fprintf(f, " | %.1f |", r->time_ms);
-        if (trials > 1)
-            fprintf(f, " %.1f–%.1f |", r->time_min_ms, r->time_max_ms);
-        for (int k = 0; k < CTR_COUNT; k++) {
-            int c = counter_display_order[k];
-            if (result_has(r, c))
-                fprintf(f, " %" PRIu64 " |", r->counts[c]);
-            else
-                fprintf(f, " – |");
-        }
-        if (result_has(r, CTR_BRANCHES) && result_has(r, CTR_MISSES) && branches)
-            fprintf(f, " %.1f%% |", 100.0 * (double)misses / (double)branches);
+}
+
+/* One cell per counter, "–" for a counter without a valid count. */
+static void report_counter_cells(FILE *f, const Result *r)
+{
+    for (int k = 0; k < CTR_COUNT; k++) {
+        int c = counter_display_order[k];
+        if (result_has(r, c))
+            fprintf(f, " %" PRIu64 " |", r->counts[c]);
         else
             fprintf(f, " – |");
-        if (result_has(r, CTR_MISSES))
-            fprintf(f, " %.3f |\n", misses_per_item(r, w));
-        else
-            fprintf(f, " – |\n");
     }
+}
+
+static void report_row(FILE *f, const ReportRow *row, const Work *w)
+{
+    const Result *r = &row->r;
+    double pct = 0;
+    fprintf(f, "| ");
+    fputs_collapsed(f, row->label);
+    fprintf(f, " | %.1f |", r->time_ms);
+    if (trials > 1)
+        fprintf(f, " %.1f–%.1f |", r->time_min_ms, r->time_max_ms);
+    report_counter_cells(f, r);
+    if (miss_rate_percent(r, &pct))
+        fprintf(f, " %.1f%% |", pct);
+    else
+        fprintf(f, " – |");
+    if (result_has(r, CTR_MISSES))
+        fprintf(f, " %.3f |\n", misses_per_item(r, w));
+    else
+        fprintf(f, " – |\n");
+}
+
+/* Emits one Markdown table (variant × time/counters/miss rates) for a
+ * test, given its already-computed Result rows. */
+static void report_table(FILE *f, const ReportSection *s)
+{
+    if (!f) return;
+    report_header(f, s);
+    for (int i = 0; i < s->n; i++)
+        report_row(f, &s->rows[i], s->work);
     fprintf(f, "\n");
 }
 
@@ -671,86 +716,115 @@ static int label_field_width(const char *label, int columns)
     return columns;
 }
 
+/* The "(Miss %, misses per item)" detail after the console miss count. */
+static void print_miss_detail(const Result *r, const Work *w)
+{
+    double pct = 0;
+    printf("  (");
+    if (miss_rate_percent(r, &pct))
+        printf("%.1f%%, ", pct);
+    printf("%.3f/%s)", misses_per_item(r, w), w->unit);
+}
+
+static void print_counter(const Result *r, int c, const Work *w)
+{
+    const CounterDesc *d = &counter_descs[c];
+    printf("  %s %*" PRIu64, d->console_label, d->console_width, r->counts[c]);
+    if (c == CTR_MISSES)
+        print_miss_detail(r, w);
+}
+
+/* The console counts, skipping any counter without a valid count. */
+static void print_counters(const Result *r, const Work *w)
+{
+    for (int k = 0; k < CTR_COUNT; k++) {
+        int c = counter_display_order[k];
+        if (result_has(r, c))
+            print_counter(r, c, w);
+    }
+}
+
 /* Console counterpart of report_table(): one aligned result row. */
 static void print_row(const char *label, const Result *r, const Work *w)
 {
-    const u64 branches = r->counts[CTR_BRANCHES];
-    const u64 misses   = r->counts[CTR_MISSES];
     printf("  %-*s  %7.1f ms", label_field_width(label, 38), label, r->time_ms);
     if (trials > 1)
         printf(" (%7.1f–%7.1f)", r->time_min_ms, r->time_max_ms);
-    for (int k = 0; k < CTR_COUNT; k++) {
-        int c = counter_display_order[k];
-        if (!result_has(r, c)) continue;
-        const CounterDesc *d = &counter_descs[c];
-        printf("  %s %*" PRIu64, d->console_label, d->console_width, r->counts[c]);
-        if (c == CTR_MISSES) {
-            printf("  (");
-            if (result_has(r, CTR_BRANCHES) && branches)
-                printf("%.1f%%, ", 100.0 * (double)misses / (double)branches);
-            printf("%.3f/%s)", misses_per_item(r, w), w->unit);
-        }
-    }
+    print_counters(r, w);
     if (perf_available() && !r->counts_valid)
         printf("  (hardware counts unavailable)");
     printf("\n");
 }
 
-/* Extra cycles per extra miss between a predictable and an unpredictable
- * variant of the same work: the effective cost of one misprediction.  Skipped
- * when the counters are missing or the miss difference is too small to
- * give a meaningful ratio. */
-static void print_miss_cost(FILE *report, const Result *predictable,
-                            const Result *unpredictable)
+static int has_cycles_and_misses(const Result *r)
 {
-    if (!result_has(predictable, CTR_CYCLES) || !result_has(predictable, CTR_MISSES) ||
-        !result_has(unpredictable, CTR_CYCLES) || !result_has(unpredictable, CTR_MISSES))
-        return;
+    return result_has(r, CTR_CYCLES) && result_has(r, CTR_MISSES);
+}
+
+/* Extra cycles per extra miss between a predictable and an unpredictable
+ * variant of the same work: the effective cost of one misprediction.
+ * Returns 0 when the counters are missing or the miss difference is too
+ * small to give a meaningful ratio. */
+static int miss_cost(const Result *predictable, const Result *unpredictable,
+                     double *cost)
+{
+    if (!has_cycles_and_misses(predictable) || !has_cycles_and_misses(unpredictable))
+        return 0;
     const u64 pred_misses   = predictable->counts[CTR_MISSES];
     const u64 unpred_misses = unpredictable->counts[CTR_MISSES];
     const u64 pred_cycles   = predictable->counts[CTR_CYCLES];
     const u64 unpred_cycles = unpredictable->counts[CTR_CYCLES];
-    if (unpred_misses <= pred_misses || unpred_misses - pred_misses < 1000 ||
-        unpred_cycles <= pred_cycles)
+    if (unpred_misses <= pred_misses)
+        return 0;
+    if (unpred_misses - pred_misses < 1000)
+        return 0;
+    if (unpred_cycles <= pred_cycles)
+        return 0;
+    *cost = (double)(unpred_cycles - pred_cycles) /
+            (double)(unpred_misses - pred_misses);
+    return 1;
+}
+
+static void print_miss_cost(FILE *report, const Result *predictable,
+                            const Result *unpredictable)
+{
+    double cost = 0;
+    if (!miss_cost(predictable, unpredictable, &cost))
         return;
-    double cost = (double)(unpred_cycles - pred_cycles) /
-                  (double)(unpred_misses - pred_misses);
     printf("  → Cost per miss: %.1f cycles\n", cost);
     if (report) fprintf(report, "**Cost per miss:** %.1f cycles\n\n", cost);
 }
 
 /* Emits all console rows and the Markdown table for a test. */
-static void emit_rows(FILE *report, const char *title, const char *desc,
-                      const ReportRow *rows, int n, const Work *w)
+static void emit_rows(FILE *report, const ReportSection *s)
 {
-    for (int i = 0; i < n; i++)
-        print_row(rows[i].label, &rows[i].r, w);
-    report_table(report, title, desc, rows, n, w);
+    for (int i = 0; i < s->n; i++)
+        print_row(s->rows[i].label, &s->rows[i].r, s->work);
+    report_table(report, s);
 }
 
 /* Emits a ratio summary line to both console and the Markdown report, or
  * nothing when either time is zero (possible with a coarse clock). */
-static void emit_ratio(FILE *report, const char *console_prefix,
-                       const char *md_label, double num_ms, double denom_ms,
-                       const char *suffix)
+static void emit_ratio(FILE *report, const RatioText *text, double num_ms,
+                       double denom_ms)
 {
     if (num_ms <= 0.0 || denom_ms <= 0.0)
         return;  /* below the timer's resolution: no meaningful ratio */
     double ratio = num_ms / denom_ms;
-    printf("%s%.2f×%s\n", console_prefix, ratio, suffix);
+    printf("%s%.2f×%s\n", text->console_prefix, ratio, text->suffix);
     if (report)
-        fprintf(report, "**%s:** %.2f×%s\n\n", md_label, ratio, suffix);
+        fprintf(report, "**%s:** %.2f×%s\n\n", text->md_label, ratio, text->suffix);
 }
 
 /* Standard 2-row emission (predictable vs unpredictable): console rows,
- * Markdown table, slowdown ratio, and cost per miss. */
-static void emit_pair_summary(FILE *report, const char *title, const char *desc,
-                              const ReportRow rows[2], const Work *w)
+ * Markdown table, slowdown ratio, and cost per miss.  s->rows[0] is the
+ * predictable row and s->rows[1] the unpredictable one. */
+static void emit_pair_summary(FILE *report, const ReportSection *s)
 {
-    emit_rows(report, title, desc, rows, 2, w);
-    emit_ratio(report, "  → Slowdown:  ", "Slowdown",
-               rows[1].r.time_ms, rows[0].r.time_ms, "");
-    print_miss_cost(report, &rows[0].r, &rows[1].r);
+    static const RatioText slowdown = { "  → Slowdown:  ", "Slowdown", "" };
+    emit_rows(report, s);
+    emit_ratio(report, &slowdown, s->rows[1].r.time_ms, s->rows[0].r.time_ms);
+    print_miss_cost(report, &s->rows[0].r, &s->rows[1].r);
     printf("\n");
 }
 
@@ -846,9 +920,12 @@ static void run_test1(FILE *report)
         { "Sorted   (predictable, ~0% misses)",    rs },
         { "Shuffled (unpredictable, ~50% misses)", rr },
     };
-    emit_pair_summary(report, "Test 1 — Threshold Sum",
-                      "Sorted vs shuffled array, same direct branch. Identical data, different order.",
-                      rows, &work);
+    const ReportSection section = {
+        "Test 1 — Threshold Sum",
+        "Sorted vs shuffled array, same direct branch. Identical data, different order.",
+        rows, (int)ARRAY_LEN(rows), &work
+    };
+    emit_pair_summary(report, &section);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -911,9 +988,12 @@ static void run_test2(FILE *report)
         { "Periodic (every 4th — learnable)",   rp },
         { "Random   (same rate — unlearnable)", rr },
     };
-    emit_pair_summary(report, "Test 2 — Stride Conditional",
-                      "Both arrays have ~25% ones; only the pattern differs.",
-                      rows, &work);
+    const ReportSection section = {
+        "Test 2 — Stride Conditional",
+        "Both arrays have ~25% ones; only the pattern differs.",
+        rows, (int)ARRAY_LEN(rows), &work
+    };
+    emit_pair_summary(report, &section);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1011,9 +1091,12 @@ static void run_test3(FILE *report)
         { "Sequential i%32 (learnable cycle)", rs },
         { "Random index (unlearnable)",        rr },
     };
-    emit_pair_summary(report, "Test 3 — Indirect Dispatch",
-                      "32 targets, function-pointer call. The indirect predictor must guess the target address.",
-                      rows, &work);
+    const ReportSection section = {
+        "Test 3 — Indirect Dispatch",
+        "32 targets, function-pointer call. The indirect predictor must guess the target address.",
+        rows, (int)ARRAY_LEN(rows), &work
+    };
+    emit_pair_summary(report, &section);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1113,15 +1196,22 @@ static void run_test4(FILE *report)
         { "Random  + branch",     r_rb },
         { "Random  + branchless", r_rl },
     };
-    emit_rows(report, "Test 4 — Branch vs Branchless",
-              "Same sum, computed via conditional jump vs. arithmetic mask, on sorted and random data.",
-              rows, 4, &work);
-    emit_ratio(report, "\n  Branch penalty on random data:  ",
-               "Branch penalty on random data", r_rb.time_ms, r_sb.time_ms,
-               " vs sorted-branch");
-    emit_ratio(report, "  Branchless is consistent:       ",
-               "Branchless is consistent", r_rl.time_ms, r_sl.time_ms,
-               " random vs sorted");
+    const ReportSection section = {
+        "Test 4 — Branch vs Branchless",
+        "Same sum, computed via conditional jump vs. arithmetic mask, on sorted and random data.",
+        rows, (int)ARRAY_LEN(rows), &work
+    };
+    static const RatioText penalty = {
+        "\n  Branch penalty on random data:  ",
+        "Branch penalty on random data", " vs sorted-branch"
+    };
+    static const RatioText consistent = {
+        "  Branchless is consistent:       ",
+        "Branchless is consistent", " random vs sorted"
+    };
+    emit_rows(report, &section);
+    emit_ratio(report, &penalty, r_rb.time_ms, r_sb.time_ms);
+    emit_ratio(report, &consistent, r_rl.time_ms, r_sl.time_ms);
     print_miss_cost(report, &r_sb, &r_rb);
     printf("\n");
 }
