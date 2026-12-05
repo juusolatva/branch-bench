@@ -201,3 +201,7 @@ none, are added by hand.
 [TESTING.md](TESTING.md) covers the checks to run before committing, and CI.
 [AGENTS.md](AGENTS.md) covers code conventions and releases. To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
