@@ -209,39 +209,56 @@ static void skipped_summaries(Result good)
     puts("ok   cost per miss and ratios skipped without data");
 }
 
-static void failed_measurements(void)
+/* One way a measurement can fail: a changed word or read size in the
+ * baseline (0) or final (1) sample, or a failing control call. */
+typedef struct {
+    int           index;         /* sample to change */
+    int           word;          /* word to set, or -1 */
+    u64           value;         /* that word's new value */
+    ssize_t       size;          /* the read's result; 0 keeps the full size */
+    unsigned long ioctl_failure; /* request that fails, or 0 */
+} Failure;
+
+#define SHORT_READ ((ssize_t)(sizeof samples[0] - sizeof(u64)))
+
+static const Failure failures[] = {
+    { 0, -1,   0, SHORT_READ, 0 },              /* baseline short read */
+    { 1, -1,   0, SHORT_READ, 0 },              /* final short read */
+    { 1, -1,   0, -1, 0 },                      /* failed read */
+    { 1,  2,  50, 0, 0 },                       /* this trial never ran */
+    { 1,  0,   0, 0, 0 },                       /* wrong group size */
+    { 1, -1,   0, 0, PERF_EVENT_IOC_RESET },
+    { 1, -1,   0, 0, PERF_EVENT_IOC_ENABLE },
+    { 1, -1,   0, 0, PERF_EVENT_IOC_DISABLE },
+    { 1,  1,  99, 0, 0 },                       /* invalid cumulative times */
+    { 1,  2,  49, 0, 0 },                       /* running went backwards */
+    { 1,  2, 160, 0, 0 },                       /* ran longer than enabled */
+};
+
+/* A baseline sample with zero counts and a final one with final_count, for
+ * a trial that ran all of its 100 ns. */
+static void two_samples(u64 baseline_enabled, u64 final_count)
 {
-    for (int scenario = 0; scenario < 11; scenario++) {
-        sample_count = 0;
-        sample_next = 0;
-        ioctl_failure = 0;
-        sample(100, 50, 0);
-        sample(200, 150, 100);
-        switch (scenario) {
-        case 0: sample_sizes[0] -= sizeof(u64); break; /* baseline short read */
-        case 1: sample_sizes[1] -= sizeof(u64); break; /* final short read */
-        case 2: sample_sizes[1] = -1; break;
-        case 3: samples[1][2] = 50; break; /* this trial never ran */
-        case 4: samples[1][0] = 0; break;  /* wrong group size */
-        case 5: ioctl_failure = PERF_EVENT_IOC_RESET; break;
-        case 6: ioctl_failure = PERF_EVENT_IOC_ENABLE; break;
-        case 7: ioctl_failure = PERF_EVENT_IOC_DISABLE; break;
-        case 8: samples[1][1] = 99; break; /* invalid cumulative times */
-        case 9: samples[1][2] = 49; break; /* running went backwards */
-        case 10: samples[1][2] = 160; break; /* ran longer than enabled */
-        }
-        Result r = {0};
-        r.counts_valid = 1; /* failure must also invalidate a reused result */
-        perf_start();
-        perf_stop(&r);
-        assert(!r.counts_valid);
-    }
-    /* Later measurements recover. Successfully read zero counts are valid. */
     ioctl_failure = 0;
     sample_count = 0;
     sample_next = 0;
-    sample(200, 150, 0);
-    sample(300, 250, 0);
+    sample(baseline_enabled, baseline_enabled - 50, 0);
+    sample(baseline_enabled + 100, baseline_enabled + 50, final_count);
+}
+
+static void apply_failure(const Failure *fl)
+{
+    if (fl->word >= 0)
+        samples[fl->index][fl->word] = fl->value;
+    if (fl->size)
+        sample_sizes[fl->index] = fl->size;
+    ioctl_failure = fl->ioctl_failure;
+}
+
+/* Later measurements recover. Successfully read zero counts are valid. */
+static void recovered_measurement(void)
+{
+    two_samples(200, 0);
     Result zero = {0};
     zero.time_ms = 1;
     perf_start();
@@ -250,6 +267,20 @@ static void failed_measurements(void)
     account_clock(&zero);
     assert(clock_cycles_sum == 0 && clock_ms_sum == 1);
     clock_ms_sum = 0;
+}
+
+static void failed_measurements(void)
+{
+    for (size_t i = 0; i < ARRAY_LEN(failures); i++) {
+        two_samples(100, 100);
+        apply_failure(&failures[i]);
+        Result r = {0};
+        r.counts_valid = 1; /* failure must also invalidate a reused result */
+        perf_start();
+        perf_stop(&r);
+        assert(!r.counts_valid);
+    }
+    recovered_measurement();
     puts("ok   failed reads, unscheduled trials, ioctl errors and recovery");
 }
 

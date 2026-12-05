@@ -83,6 +83,18 @@ static const FakeEvent *find_event(uint64_t config)
     return NULL;
 }
 
+/* Whether p, a match inside the comma-separated list, starts an item. */
+static int starts_item(const char *list, const char *p)
+{
+    return p == list || p[-1] == ',';
+}
+
+/* Whether c, the character after a match, ends an item. */
+static int ends_item(char c)
+{
+    return c == ',' || c == '\0';
+}
+
 static int event_allowed(uint64_t config)
 {
     const FakeEvent *ev = find_event(config);
@@ -91,15 +103,24 @@ static int event_allowed(uint64_t config)
     if (!list) return 1;
     size_t len = strlen(ev->name);
     for (const char *p = list; (p = strstr(p, ev->name)) != NULL; p += len)
-        if ((p == list || p[-1] == ',') && (p[len] == ',' || p[len] == '\0'))
+        if (starts_item(list, p) && ends_item(p[len]))
             return 1;
     return 0;
 }
 
+/* A generic event named in FAKE_PERF_EVENTS, with room left, opened in the
+ * group (the first one as its leader). */
+static int can_open(const struct perf_event_attr *attr, int group_fd)
+{
+    if (attr->type != PERF_TYPE_HARDWARE) return 0;
+    if (!event_allowed(attr->config)) return 0;
+    if (n_fake == MAX_FAKE) return 0;
+    return group_fd == leader;
+}
+
 static long fake_perf_event_open(const struct perf_event_attr *attr, int group_fd)
 {
-    if (attr->type != PERF_TYPE_HARDWARE || !event_allowed(attr->config) ||
-        n_fake == MAX_FAKE || group_fd != leader) {
+    if (!can_open(attr, group_fd)) {
         errno = ENOENT;
         return -1;
     }
@@ -137,26 +158,59 @@ long syscall(long number, ...)
     return real(number, a[0], a[1], a[2], a[3], a[4], a[5]);
 }
 
+static int is_leader(int fd)
+{
+    return fd >= 0 && fd == leader;
+}
+
+static void reset_group(void)
+{
+    elapsed_ns = 0;
+    trial_running_ns = 0;
+    if (enabled_at) enabled_at = mono_ns();
+}
+
+static void enable_group(void)
+{
+    if (!enabled_at) enabled_at = mono_ns();
+}
+
+/* Time the group ran in the trial that just ended: not at all in the first,
+ * half of it (time-shared) in the second, all of it after that. */
+static uint64_t trial_running(void)
+{
+    if (reads == 1) return 0;
+    if (reads == 2) return elapsed_ns / 2;
+    return elapsed_ns;
+}
+
+static void disable_group(void)
+{
+    if (enabled_at) {
+        elapsed_ns += mono_ns() - enabled_at;
+        reads++;
+        trial_running_ns = trial_running();
+        total_enabled_ns += elapsed_ns;
+        total_running_ns += trial_running_ns;
+        sample_pending = 1;
+    }
+    enabled_at = 0;
+}
+
+static void group_ioctl(unsigned long request)
+{
+    if (request == PERF_EVENT_IOC_RESET)
+        reset_group();
+    else if (request == PERF_EVENT_IOC_ENABLE)
+        enable_group();
+    else if (request == PERF_EVENT_IOC_DISABLE)
+        disable_group();
+}
+
 int ioctl(int fd, unsigned long request, ...)
 {
-    if (fd >= 0 && fd == leader) {
-        if (request == PERF_EVENT_IOC_RESET) {
-            elapsed_ns = 0;
-            trial_running_ns = 0;
-            if (enabled_at) enabled_at = mono_ns();
-        } else if (request == PERF_EVENT_IOC_ENABLE) {
-            if (!enabled_at) enabled_at = mono_ns();
-        } else if (request == PERF_EVENT_IOC_DISABLE) {
-            if (enabled_at) {
-                elapsed_ns += mono_ns() - enabled_at;
-                reads++;
-                trial_running_ns = reads == 1 ? 0 : reads == 2 ? elapsed_ns / 2 : elapsed_ns;
-                total_enabled_ns += elapsed_ns;
-                total_running_ns += trial_running_ns;
-                sample_pending = 1;
-            }
-            enabled_at = 0;
-        }
+    if (is_leader(fd)) {
+        group_ioctl(request);
         return 0;
     }
 
@@ -172,26 +226,35 @@ int ioctl(int fd, unsigned long request, ...)
     return real(fd, request, arg);
 }
 
+/* Member i's count for the time the group ran in the last trial. */
+static uint64_t member_count(int i)
+{
+    const FakeEvent *ev = find_event(config_of[i]);
+    return ev ? (trial_running_ns * ev->mul) / ev->div : 0;
+}
+
+/* The group read: nr, time_enabled, time_running, then one value per
+ * member.  The read that ends the third trial comes up one value short. */
+static ssize_t read_group(void *buf, size_t count)
+{
+    uint64_t v[3 + MAX_FAKE];
+    size_t want = (size_t)(3 + n_fake) * sizeof(uint64_t);
+    v[0] = (uint64_t)n_fake;
+    v[1] = total_enabled_ns;
+    v[2] = total_running_ns;
+    for (int i = 0; i < n_fake; i++)
+        v[3 + i] = member_count(i);
+    if (sample_pending && reads == 3) want -= sizeof(uint64_t);
+    sample_pending = 0;
+    if (want > count) want = count;
+    memcpy(buf, v, want);
+    return (ssize_t)want;
+}
+
 static ssize_t fake_read(int fd, void *buf, size_t count)
 {
-    if (fd >= 0 && fd == leader) {
-        /* nr, time_enabled, time_running, then one value per member */
-        uint64_t v[3 + MAX_FAKE];
-        size_t want = (size_t)(3 + n_fake) * sizeof(uint64_t);
-        v[0] = (uint64_t)n_fake;
-        v[1] = total_enabled_ns;
-        v[2] = total_running_ns;
-        for (int i = 0; i < n_fake; i++) {
-            uint64_t ran = trial_running_ns;
-            const FakeEvent *ev = find_event(config_of[i]);
-            v[3 + i] = ev ? (ran * ev->mul) / ev->div : 0;
-        }
-        if (sample_pending && reads == 3) want -= sizeof(uint64_t);
-        sample_pending = 0;
-        if (want > count) want = count;
-        memcpy(buf, v, want);
-        return (ssize_t)want;
-    }
+    if (is_leader(fd))
+        return read_group(buf, count);
 
     static ssize_t (*real)(int, void *, size_t);
     if (!real) real = (ssize_t (*)(int, void *, size_t))dlsym(RTLD_NEXT, "read");
