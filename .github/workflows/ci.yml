@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly on Mondays at 06:23 UTC (non-zero minute to avoid top-of-hour load).
+    - cron: '23 6 * * 1'
   workflow_dispatch:
 
 permissions:

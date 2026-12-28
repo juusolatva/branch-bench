@@ -1,0 +1,47 @@
+name: OSV-Scanner
+
+# Scans the repository's dependencies (such as .github/requirements.txt) against
+# the OSV database using Google's reusable workflows, pinned by commit SHA so
+# Dependabot keeps them current. Full scans run on pushes to main, weekly on a
+# schedule, and on manual dispatch; pull requests run a diff scan that reports
+# only newly introduced vulnerabilities.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly on Mondays at 06:41 UTC (non-zero minute to avoid top-of-hour load).
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scan-scheduled:
+    name: Full scan
+    if: github.event_name != 'pull_request'
+    permissions:
+      actions: read         # required by codeql-action/upload-sarif
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+
+  scan-pr:
+    name: PR diff scan
+    if: github.event_name == 'pull_request'
+    permissions:
+      actions: read         # required by codeql-action/upload-sarif
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      # Fork and Dependabot pull requests receive a read-only GITHUB_TOKEN,
+      # so uploading SARIF fails with 403; the scan still runs and reports
+      # findings through annotations and the workflow artifact.
+      upload-sarif: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
