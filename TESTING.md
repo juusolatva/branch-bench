@@ -193,7 +193,7 @@ once for each function name. The gcovr steps also check an update to the pinned 
 ## CI
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pushes to `main`,
-on pull requests and on manual dispatch. Each step's purpose is in its comments.
+on pull requests, on a weekly schedule and on manual dispatch. Each step's purpose is in its comments.
 CI checks correctness and codegen only, never timings.
 
 | Job | What it checks |
@@ -217,6 +217,7 @@ CI checks correctness and codegen only, never timings.
   gcc-latest image. It opens a pull request for any release that is at least
   7 days old.
 - **Code scanning:** GitHub's CodeQL default setup also scans the code, outside this workflow.
+- **Dependency scanning:** [`.github/workflows/osv-scanner.yml`](.github/workflows/osv-scanner.yml) runs Google's OSV-Scanner on pushes to `main`, on pull requests (diff scan), on a weekly schedule and on manual dispatch, uploading SARIF results to GitHub's Code Scanning tab (except on fork and Dependabot pull requests, which get a read-only token).
 
 ## SonarQube Cloud
 
