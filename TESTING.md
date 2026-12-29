@@ -227,10 +227,11 @@ severity limits for new bugs, code smells, vulnerabilities and dependency issues
 The scan waits for the gate, so a failed gate fails the sonarqube job.
 No `sonar.projectVersion` is set, so "new code" means everything since the first analysis.
 
-- **Setup:** `SONAR_TOKEN` must be both an Actions secret and a Dependabot secret,
-  because Dependabot's pull requests see only Dependabot secrets. Without the token,
-  as on pull requests from forks, the scan is skipped with a notice. Automatic
-  Analysis must be disabled in SonarQube Cloud.
+- **Setup:** `SONAR_TOKEN` must be an Actions secret only. Do not add it as a
+  Dependabot secret: the sonarqube job runs the packages that Dependabot's pull
+  requests update, so a compromised release could read it before review. Without the token,
+  as on pull requests from forks and Dependabot, the scan is skipped with a notice.
+  Automatic Analysis must be disabled in SonarQube Cloud.
 - **API** (no token needed; add `&pullRequest=<N>` for a pull request):
   - open issues: `https://sonarcloud.io/api/issues/search?componentKeys=juusolatva_branch_bench&resolved=false&ps=100`
   - quality gate: `https://sonarcloud.io/api/qualitygates/project_status?projectKey=juusolatva_branch_bench`
