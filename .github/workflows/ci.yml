@@ -318,10 +318,12 @@ jobs:
           gcovr --root . --filter 'branch_bench\.c$' --merge-lines
           --sonarqube coverage.xml --print-summary --fail-under-line 80
 
-      # Pull requests from forks get no secrets, and Dependabot's pull requests
-      # get only Dependabot secrets, so SONAR_TOKEN must be both an Actions and
-      # a Dependabot secret. The scan waits for the quality gate and fails the
-      # job if it fails (sonar-project.properties).
+      # Pull requests from forks get no secrets, and Dependabot's get only
+      # Dependabot secrets. SONAR_TOKEN is an Actions secret only, on purpose:
+      # this job runs the packages a Dependabot pull request updates, which
+      # must not reach the token before review. Both skip the scan. The scan
+      # waits for the quality gate and fails the job if it fails
+      # (sonar-project.properties).
       - name: SonarQube Cloud scan
         if: env.HAS_SONAR_TOKEN == 'true'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
@@ -330,4 +332,4 @@ jobs:
 
       - name: Note skipped SonarQube Cloud scan
         if: env.HAS_SONAR_TOKEN != 'true'
-        run: echo "::notice::SonarQube Cloud scan skipped (no SONAR_TOKEN, e.g. a pull request from a fork, or from Dependabot without the Dependabot secret)"
+        run: echo "::notice::SonarQube Cloud scan skipped (no SONAR_TOKEN, e.g. a pull request from a fork or Dependabot)"
