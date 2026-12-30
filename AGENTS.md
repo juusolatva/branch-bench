@@ -185,8 +185,14 @@ Tag a commit on `main` whose CI passed:
 `git tag -s vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`.
 [`release.yml`](.github/workflows/release.yml) then builds static x86-64 and
 arm64 binaries in the gcc-latest image and runs the test scripts on them. It
-publishes the binaries with `.sha256` files and build provenance attestations.
+publishes one `.tar.gz` per architecture, with a `.sha256` file, and attests the
+build provenance of the archives and the binaries in them.
 
+- Each archive holds one directory with `branch_bench`, `README.md`, `LICENSE`,
+  `THIRD_PARTY_NOTICES` and `licenses/`. The binaries contain glibc (LGPL), so
+  keep the notices, which come from
+  [`.github/release/THIRD_PARTY_NOTICES`](.github/release/THIRD_PARTY_NOTICES)
+  and the gcc-latest image. Update them if another library is linked in.
 - The tag must be signed with a key on the tagger's GitHub account, because the
   workflow requires `verification.reason` to be `valid`.
 - `git describe --tags` at the commit must give exactly the tag, and the tag
