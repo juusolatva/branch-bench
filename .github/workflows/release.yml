@@ -79,7 +79,7 @@ jobs:
               cp /usr/share/doc/libc6-dev/copyright "dist/$BIN/licenses/glibc-copyright.txt"
               cp /usr/share/common-licenses/LGPL-2.1 "dist/$BIN/licenses/LGPL-2.1.txt"
               { cat .github/release/THIRD_PARTY_NOTICES
-                dpkg-query -W -f "Linked glibc: Debian source package \${source:Package} \${source:Version}\n" libc6-dev
+                dpkg-query -W -f "Linked glibc: Debian source package \${source:Package} \${source:Version}\nSource: https://snapshot.debian.org/package/\${source:Package}/\${source:Version}/\n" libc6-dev
               } > "dist/$BIN/THIRD_PARTY_NOTICES"'
 
       # The checks run outside the build container, which also shows that the

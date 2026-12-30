@@ -10,7 +10,8 @@ GNU C Library (glibc)
   covered by the GNU Lesser General Public License, version 2.1 or later;
   some of its files have other licences. See licenses/LGPL-2.1.txt for the
   LGPL and licenses/glibc-copyright.txt for the copyright notices and the
-  other licences.
+  other licences. The exact version and a link to its source are at the end
+  of this file.
 
 GCC runtime library (libgcc)
   Used under the GCC Runtime Library Exception, which permits distributing
