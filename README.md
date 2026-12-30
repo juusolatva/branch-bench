@@ -51,18 +51,21 @@ with GCC too, but they show times only. On macOS, `gcc` is Clang, so install GCC
 Each [release](https://github.com/juusolatva/branch-bench/releases) has static
 Linux binaries for x86-64 and arm64 (aarch64). They are built with the newest
 GCC release and the flags above. Because they are static, they run on any Linux
-of that architecture, including musl systems such as OpenWrt. Download the
-binary for your machine (`uname -m`) and its `.sha256` file, set `tag` to that
-release, and run:
+of that architecture, including musl systems such as OpenWrt. Each binary comes
+in a `.tar.gz` archive with this README, the license and the notices for the
+libraries linked into it. (Releases up to v1.0.3 have bare binaries instead.)
+Download the archive for your machine (`uname -m`) and its `.sha256` file, set
+`tag` to that release, and run:
 
 ```sh
 tag=vX.Y.Z
-bin=branch_bench-$tag-linux-$(uname -m)
-sha256sum -c "$bin.sha256" && chmod +x "$bin" && ./"$bin" -n 6 -o report.md
+name=branch_bench-$tag-linux-$(uname -m)
+sha256sum -c "$name.tar.gz.sha256" && tar -xzf "$name.tar.gz" &&
+  "./$name/branch_bench" -n 6 -o report.md
 ```
 
-`gh attestation verify <file> --repo juusolatva/branch-bench` checks that a
-binary was built by this repository's release workflow.
+`gh attestation verify <file> --repo juusolatva/branch-bench` checks that an
+archive, or the binary in it, was built by this repository's release workflow.
 
 ## Options
 

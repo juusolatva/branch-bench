@@ -1,9 +1,10 @@
 name: Release
 
 # A version tag (v*) builds static binaries for x86-64 and arm64 with the
-# gcc-latest image, checks them as CI checks its builds and publishes them,
-# with a .sha256 file each and build provenance attestations, as a GitHub
-# release. Only signed tags that GitHub verifies are published.
+# gcc-latest image, checks them as CI checks its builds and packages each with
+# README.md, LICENSE and the notices for the libraries linked into it. The
+# archives are published, with a .sha256 file each and build provenance
+# attestations, as a GitHub release. Only signed tags that GitHub verifies are published.
 # Pull requests that change this workflow or the image run the builds and
 # checks only, so a broken release build shows up before the next tag.
 on:
@@ -13,6 +14,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/gcc-latest/**
+      - .github/release/**
 
 permissions:
   contents: read
@@ -62,21 +64,29 @@ jobs:
             exit 1
           fi
           echo "BUILD_COMMIT=$commit" >> "$GITHUB_ENV"
-          echo "BIN=branch_bench-$commit-linux-$ARCH" >> "$GITHUB_ENV"
-          export flags commit
-          mkdir dist
+          # The archive's name (without .tar.gz) and its top-level directory.
+          BIN=branch_bench-$commit-linux-$ARCH
+          echo "BIN=$BIN" >> "$GITHUB_ENV"
+          export flags commit BIN
+          mkdir -p "dist/$BIN/licenses"
           image=$(sed -n 's/^FROM //p' .github/gcc-latest/Dockerfile)
           docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src \
-            -e flags -e commit -e ARCH -e WARN_FLAGS "$image" sh -ec '
+            -e flags -e commit -e BIN -e WARN_FLAGS "$image" sh -ec '
               gcc --version
               gcc $flags $WARN_FLAGS -DBUILD_FLAGS="\"$flags\"" -DBUILD_COMMIT="\"$commit\"" \
-                -o "dist/branch_bench-$commit-linux-$ARCH" branch_bench.c'
+                -o "dist/$BIN/branch_bench" branch_bench.c
+              # The licence texts and version of the glibc linked in above.
+              cp /usr/share/doc/libc6-dev/copyright "dist/$BIN/licenses/glibc-copyright.txt"
+              cp /usr/share/common-licenses/LGPL-2.1 "dist/$BIN/licenses/LGPL-2.1.txt"
+              { cat .github/release/THIRD_PARTY_NOTICES
+                dpkg-query -W -f "Linked glibc: Debian source package \${source:Package} \${source:Version}\nSource: https://snapshot.debian.org/package/\${source:Package}/\${source:Version}/\n" libc6-dev
+              } > "dist/$BIN/THIRD_PARTY_NOTICES"'
 
       # The checks run outside the build container, which also shows that the
       # binary needs nothing from it.
       - name: Check binary
         run: |
-          bin="dist/$BIN"
+          bin="dist/$BIN/branch_bench"
           if readelf -l "$bin" | grep -q INTERP; then
             echo "$bin is dynamically linked"
             exit 1
@@ -94,10 +104,31 @@ jobs:
             fi
           fi
 
+      # tar keeps the executable bit. The archive is unpacked and its binary
+      # compared with the one checked above, so what is published is what
+      # was checked.
+      - name: Package
+        run: |
+          cp README.md LICENSE "dist/$BIN/"
+          tar -C dist --sort=name --owner=0 --group=0 --numeric-owner \
+            -czf "dist/$BIN.tar.gz" "$BIN"
+          mkdir unpacked
+          tar -C unpacked -xzf "dist/$BIN.tar.gz"
+          diff -r "dist/$BIN" "unpacked/$BIN"
+          for f in README.md LICENSE THIRD_PARTY_NOTICES \
+            licenses/LGPL-2.1.txt licenses/glibc-copyright.txt; do
+            if [ ! -s "unpacked/$BIN/$f" ]; then
+              echo "$f is missing from the archive or empty"
+              exit 1
+            fi
+          done
+          "unpacked/$BIN/branch_bench" -t 1 --size 64K --reps 1
+          tar -tvzf "dist/$BIN.tar.gz"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.BIN }}
-          path: dist/${{ env.BIN }}
+          path: dist/${{ env.BIN }}.tar.gz
           if-no-files-found: error
 
   release:
@@ -151,16 +182,26 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # Before the checksums, so the glob matches only the binaries.
+      # Only to attest the binaries too; this job never runs them.
+      - name: Unpack
+        run: |
+          mkdir unpacked
+          for f in dist/branch_bench-*.tar.gz; do
+            tar -C unpacked -xzf "$f"
+          done
+
+      # Both the archives and the binaries in them, so either can be verified.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/branch_bench-*
+          subject-path: |
+            dist/branch_bench-*.tar.gz
+            unpacked/branch_bench-*/branch_bench
 
-      # One <binary>.sha256 per binary, in sha256sum -c format.
+      # One <archive>.sha256 per archive, in sha256sum -c format.
       - name: Checksums
         run: |
           cd dist
-          for f in branch_bench-*; do
+          for f in branch_bench-*.tar.gz; do
             sha256sum "$f" > "$f.sha256"
             cat "$f.sha256"
           done

@@ -1,0 +1,28 @@
+Third-party notices for the branch_bench release binaries
+=========================================================
+
+branch_bench is released under the MIT licence (see LICENSE). The binary in
+this archive is statically linked, so it also contains code from these
+libraries:
+
+GNU C Library (glibc)
+  The GNU C Library is used in this binary. The library and its use are
+  covered by the GNU Lesser General Public License, version 2.1 or later;
+  some of its files have other licences. See licenses/LGPL-2.1.txt for the
+  LGPL and licenses/glibc-copyright.txt for the copyright notices and the
+  other licences. The exact version and a link to its source are at the end
+  of this file.
+
+GCC runtime library (libgcc)
+  Used under the GCC Runtime Library Exception, which permits distributing
+  programs linked with it under terms of your choice:
+  https://www.gnu.org/licenses/gcc-exception-3.1.html
+
+To rebuild or relink branch_bench with a modified glibc, get the source for
+the tag in this archive's name from
+
+  https://github.com/juusolatva/branch-bench
+
+and compile branch_bench.c with the flags that the program prints when it
+runs. .github/workflows/release.yml in the same source has the exact build.
+
