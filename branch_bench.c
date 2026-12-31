@@ -57,9 +57,9 @@
 
 /* ── Tuneable parameters ─────────────────────────────────────────────────── */
 #define DEFAULT_SIZE  (1u << 22)   /* 4 194 304 elements (tests 1/2/4) or calls (test 3) */
-#define DEFAULT_REPS  64           /* outer repetitions (tests 1/2/4)        */
+#define DEFAULT_REPS  64u          /* outer repetitions (tests 1/2/4)        */
 #define THRESHOLD     128          /* byte comparison threshold               */
-#define NUM_FUNCS     32           /* distinct indirect call targets (test 3) */
+#define NUM_FUNCS     32u          /* distinct indirect call targets (test 3) */
 #define NUM_TESTS     4
 #define MAX_TRIALS    99           /* upper limit for -n/--trials             */
 #define MAX_SIZE      (1UL << 30)  /* upper limit for --size                  */
